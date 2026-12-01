@@ -317,6 +317,19 @@ jobs:
           if [[ "$(git -C ../history-collector rev-parse HEAD)" != "$ARCHIVE_COLLECTOR_REF" ]] || [[ -n "$(git -C ../history-collector status --porcelain --untracked-files=all)" ]]; then
             echo "::error::Reviewed collector checkout is not verified"; exit 1
           fi
+          # actions/checkout uses the same HTTPS repository without the .git suffix.
+          # Admit only the two exact spellings, then use the collector's canonical URL.
+          archive_url=https://github.com/kinoko34077/github-history-archive
+          fetch_url=$(git remote get-url origin)
+          push_url=$(git remote get-url --push origin)
+          if [[ "$fetch_url" != "$archive_url" && "$fetch_url" != "$archive_url.git" ]] ||
+             [[ "$push_url" != "$archive_url" && "$push_url" != "$archive_url.git" ]]; then
+            echo "::error::Unexpected private archive remote"; exit 1
+          fi
+          git remote set-url origin "$archive_url.git"
+          if [[ "$(git remote get-url --push origin)" != "$archive_url.git" ]]; then
+            echo "::error::Unexpected canonical private archive push remote"; exit 1
+          fi
           export PYTHONPATH=../history-collector/src
           git config user.name "github-history-archive automation"
           git config user.email "github-history-archive-automation@users.noreply.github.com"
