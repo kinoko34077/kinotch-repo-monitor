@@ -42,6 +42,35 @@ class ManualSevenKindWorkflowTests(unittest.TestCase):
         self.assertIn("FAILED or UNAVAILABLE; no completion inferred", section)
         self.assertIn("if (( fail > 0 )); then", section)
 
+    def test_inventory_remote_canonicalization(self):
+        """Exercise checkout's real URL spelling without any network or credentials."""
+        import shutil
+        import subprocess
+        import tempfile
+        import textwrap
+
+        bash, git = shutil.which("bash"), shutil.which("git")
+        if not bash or not git:
+            self.skipTest("bash and git required")
+        script = textwrap.dedent(self.content.split(
+            "          # actions/checkout uses the same HTTPS repository", 1
+        )[1].split("          export PYTHONPATH=", 1)[0])
+        script = "set -euo pipefail\n# actions/checkout uses the same HTTPS repository" + script
+        url = "https://github.com/kinoko34077/github-history-archive"
+        for origin, push, ok in (
+            (url, None, True), (url + ".git", None, True),
+            ("https://github.com/other/repo", None, False),
+            (url, "https://github.com/other/repo", False),
+        ):
+            with self.subTest(origin=origin, push=push), tempfile.TemporaryDirectory() as tmp:
+                subprocess.run([git, "init", "-q", tmp], check=True)
+                subprocess.run([git, "-C", tmp, "remote", "add", "origin", origin], check=True)
+                if push:
+                    subprocess.run([git, "-C", tmp, "remote", "set-url", "--push", "origin", push], check=True)
+                result = subprocess.run([bash, "-c", script], cwd=tmp, capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, ok, result.stderr)
+                expected = url + ".git" if ok else origin
+                self.assertEqual(subprocess.check_output([git, "-C", tmp, "remote", "get-url", "origin"], text=True).strip(), expected)
 
 
 class ManualSchedulerBehaviorTests(unittest.TestCase):
