@@ -170,7 +170,7 @@ jobs:
               response = subprocess.run(
                   ["gh", "api", "graphql", "--input", "-"],
                   input=json.dumps({"query": query, "variables": variables}),
-                  text=True, capture_output=True, timeout=45,
+                  text=True, encoding="utf-8", capture_output=True, timeout=45,
               )
               if response.returncode:
                   raise ValueError("source request failed")
