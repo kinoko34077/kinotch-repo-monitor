@@ -51,6 +51,11 @@ on:
         type: boolean
         required: false
         default: false
+      manual_child_edit_metadata:
+        description: 'Opt in to complete edit-ID comparison for PR conversation and review-body lanes'
+        type: boolean
+        required: false
+        default: false
       manual_v02_pages:
         description: 'Bounded PR candidate pages per source/type each cycle (1-5)'
         type: number
@@ -142,6 +147,112 @@ jobs:
           echo 'Probe checkpoint: GraphQL review body edit history'
           gh api graphql -f query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){id reviews(first:1){nodes{id userContentEdits(first:1){nodes{id}}}}}}}' -f owner=kinoko34077 -f name=github-history-archive -F number=34 | jq -e '.errors == null and (.data.repository.pullRequest.reviews.nodes | type) == "array"' > /dev/null
           echo 'Source App PR/review edit-history and REST commit-comment metadata reads completed; GraphQL repository.commitComments not attested.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Compare complete child edit-ID windows with individual source reads
+        if: ${{ inputs.permission_probe }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.source-pr-read.outputs.token }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, subprocess, time
+
+          REPO = "kinoko34077/github-history-archive"
+          started = time.monotonic()
+          cost = {"listing": 0, "history": 0}
+          calls = {"listing": 0, "history": 0}
+          found = {(field, positive): False for field in ("comments", "reviews")
+                   for positive in (False, True)}
+
+          def read(query, variables, kind):
+              query = query.replace("{", "{rateLimit{cost remaining}", 1)
+              response = subprocess.run(
+                  ["gh", "api", "graphql", "--input", "-"],
+                  input=json.dumps({"query": query, "variables": variables}),
+                  text=True, capture_output=True, timeout=45,
+              )
+              if response.returncode:
+                  raise ValueError("source request failed")
+              envelope = json.loads(response.stdout)
+              if envelope.get("errors"):
+                  raise ValueError("source query failed")
+              data = envelope["data"]
+              rate = data["rateLimit"]
+              if (type(rate["cost"]) is not int or rate["cost"] < 0
+                      or type(rate["remaining"]) is not int or rate["remaining"] < 20):
+                  raise ValueError("source budget invalid")
+              cost[kind] += rate["cost"]
+              calls[kind] += 1
+              if sum(cost.values()) > 80:
+                  raise ValueError("probe budget exceeded")
+              time.sleep(1)
+              return data
+
+          def ids(connection, *, metadata):
+              nodes = connection["nodes"]
+              if connection["pageInfo"]["hasNextPage"] is not False:
+                  return None
+              if len(nodes) > 100:
+                  raise ValueError("window too large")
+              values = {n["id"] for n in nodes}
+              if len(values) != len(nodes) or any(not isinstance(i, str) or not i for i in values):
+                  raise ValueError("invalid edit identities")
+              if metadata:
+                  if type(connection["totalCount"]) is not int or connection["totalCount"] != len(nodes):
+                      raise ValueError("incomplete edit count")
+                  if any("deletedAt" not in n or n["deletedAt"] is not None for n in nodes):
+                      return None
+              return values
+
+          try:
+              for number in (34, 49, 111, 114, 116):
+                  for field, typename in (("comments", "IssueComment"), ("reviews", "PullRequestReview")):
+                      if all(found[field, p] for p in (False, True)):
+                          continue
+                      # Same bounded listing selection as the collector; compare
+                      # independently with the individual full-history endpoint.
+                      query = (
+                          "query($owner:String!,$name:String!,$number:Int!,$cursor:String){"
+                          "repository(owner:$owner,name:$name){nameWithOwner pullRequest(number:$number){id number "
+                          + field + "(first:100,after:$cursor){nodes{id "
+                          "userContentEdits(first:100){totalCount nodes{id editedAt deletedAt} "
+                          "pageInfo{hasNextPage endCursor}}} pageInfo{hasNextPage endCursor}}}}}"
+                      )
+                      result = read(query, {"owner": "kinoko34077", "name": "github-history-archive",
+                                            "number": number, "cursor": None}, "listing")
+                      repo = result["repository"]
+                      parent = repo["pullRequest"]
+                      if repo["nameWithOwner"] != REPO or parent["number"] != number:
+                          raise ValueError("parent mismatch")
+                      for child in parent[field]["nodes"]:
+                          window = ids(child["userContentEdits"], metadata=True)
+                          if window is None or found[field, bool(window)]:
+                              continue
+                          full_query = (
+                              "query($id:ID!,$cursor:String){node(id:$id){... on " + typename
+                              + "{id pullRequest{id number repository{nameWithOwner}} "
+                              "userContentEdits(first:100,after:$cursor){nodes{id editedAt editor{login} diff} "
+                              "pageInfo{hasNextPage endCursor}}}}}"
+                          )
+                          obj = read(full_query, {"id": child["id"], "cursor": None}, "history")["node"]
+                          if (obj["id"] != child["id"] or obj["pullRequest"]["id"] != parent["id"]
+                                  or obj["pullRequest"]["number"] != number
+                                  or obj["pullRequest"]["repository"]["nameWithOwner"] != REPO
+                                  or ids(obj["userContentEdits"], metadata=False) != window):
+                              raise ValueError("source window mismatch")
+                          found[field, bool(window)] = True
+                  if all(found.values()):
+                      break
+              if not all(found.values()):
+                  raise ValueError("positive and zero samples required in both lanes")
+              print("Child edit-ID proof: 4/4 sample classes matched; "
+                    f"listing calls={calls['listing']} points={cost['listing']}; "
+                    f"history calls={calls['history']} points={cost['history']}; "
+                    f"elapsed={time.monotonic()-started:.1f}s")
+          except Exception:
+              raise SystemExit("Child edit-ID proof failed; no private data logged") from None
+          PY
 
       # One-time opt-in M5 private evidence capture. Never runs in cron/default collector.
       - name: Create archive-only write token for positive pilot
@@ -666,6 +777,7 @@ jobs:
           SOURCE_FIRST: ${{ inputs.start_source_index }}
           SOURCE_LAST: ${{ inputs.end_source_index }}
           MAX_V02_PAGES: ${{ inputs.manual_v02_pages }}
+          CHILD_EDIT_METADATA: ${{ inputs.manual_child_edit_metadata }}
           MAX_V02_CYCLES: ${{ inputs.manual_v02_cycles }}
           V02_PAUSE_SECONDS: ${{ inputs.manual_v02_pause_seconds }}
           RECONCILE_COMPLETE: ${{ inputs.manual_reconcile_complete }}
@@ -781,6 +893,9 @@ jobs:
             fi
             before=$(git rev-parse HEAD)
             local args=(--inventory "$inventory" --checkout . --source-index "$index" --lane "$lane" --max-pages "$MAX_V02_PAGES")
+            if [[ "${CHILD_EDIT_METADATA:-false}" == true && ( "$lane" == pr-comment || "$lane" == pr-review-body ) ]]; then
+              args+=(--include-child-edit-metadata)
+            fi
             # Reconcile at most once after a confirmed successful invocation.
             # An unconfirmed failed first attempt must not masquerade as a
             # successful reconciliation of an old COMPLETE generation.
