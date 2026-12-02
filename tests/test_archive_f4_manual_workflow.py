@@ -15,6 +15,7 @@ class ManualSevenKindWorkflowTests(unittest.TestCase):
         self.assertIn('cron: "11 * * * *"', self.content)
         self.assertIn('cron: "37 4 * * *"', self.content)
         self.assertIn("manual_all_seven:", self.content)
+        self.assertIn("manual_inventory_only:", self.content)
         self.assertIn("manual_reconcile_complete:", self.content)
         self.assertIn("manual_v02_pages:", self.content)
         self.assertIn('"$' + '{{ inputs.manual_all_seven }}" == "true"', self.content)
@@ -41,11 +42,40 @@ class ManualSevenKindWorkflowTests(unittest.TestCase):
         self.assertIn("FAILED or UNAVAILABLE; no completion inferred", section)
         self.assertIn("if (( fail > 0 )); then", section)
 
+    def test_inventory_remote_canonicalization(self):
+        """Exercise checkout's real URL spelling without any network or credentials."""
+        import shutil
+        import subprocess
+        import tempfile
+        import textwrap
+
+        bash, git = shutil.which("bash"), shutil.which("git")
+        if not bash or not git:
+            self.skipTest("bash and git required")
+        script = textwrap.dedent(self.content.split(
+            "          # actions/checkout uses the same HTTPS repository", 1
+        )[1].split("          export PYTHONPATH=", 1)[0])
+        script = "set -euo pipefail\n# actions/checkout uses the same HTTPS repository" + script
+        url = "https://github.com/kinoko34077/github-history-archive"
+        for origin, push, ok in (
+            (url, None, True), (url + ".git", None, True),
+            ("https://github.com/other/repo", None, False),
+            (url, "https://github.com/other/repo", False),
+        ):
+            with self.subTest(origin=origin, push=push), tempfile.TemporaryDirectory() as tmp:
+                subprocess.run([git, "init", "-q", tmp], check=True)
+                subprocess.run([git, "-C", tmp, "remote", "add", "origin", origin], check=True)
+                if push:
+                    subprocess.run([git, "-C", tmp, "remote", "set-url", "--push", "origin", push], check=True)
+                result = subprocess.run([bash, "-c", script], cwd=tmp, capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, ok, result.stderr)
+                expected = url + ".git" if ok else origin
+                self.assertEqual(subprocess.check_output([git, "-C", tmp, "remote", "get-url", "origin"], text=True).strip(), expected)
 
 
 class ManualSchedulerBehaviorTests(unittest.TestCase):
     """Execute the real workflow shell against a deterministic fake collector."""
-    def run_case(self, case, *, reconcile=False):
+    def run_case(self, case, *, reconcile=False, cutoff="", inventory_mode="REFRESHED", metadata=False):
         import os
         import shutil
         import subprocess
@@ -62,6 +92,12 @@ class ManualSchedulerBehaviorTests(unittest.TestCase):
             "\x24{{ inputs.manual_v02_only }}", "true")
         prelude = r'''
 git() {
+    if [[ "$1" == -C ]]; then
+        if [[ "$3" == rev-parse ]]; then
+            if [[ "$CASE" == untrusted-code ]]; then echo wrong; else echo "$ARCHIVE_COLLECTOR_REF"; fi
+        fi
+        return 0
+    fi
     if [[ "$1" == status ]]; then
         if [[ -f "$DIRTY" ]]; then echo ' M tracking/example.json'; fi
     elif [[ "$1" == rev-parse ]]; then
@@ -77,12 +113,23 @@ date() {
     if [[ "$CASE" == deadline ]] && [[ -s "$CALLS" ]]; then echo 3000; else echo 0; fi
 }
 python() {
+    if [[ "$*" == *history_archive.inventory_commit* ]]; then
+        if [[ "$CASE" == stale-inventory ]]; then return 1; fi
+        if [[ "$CASE" == unavailable ]]; then
+            echo '{"state":"VERIFIED","source_count":3,"available_indices":[1,3],"unavailable_indices":[2]}'
+        else
+            echo '{"state":"VERIFIED","source_count":3,"available_indices":[1,2,3],"unavailable_indices":[]}'
+        fi
+        return 0
+    fi
     local index="" lane="" reconcile=no
     while (( $# )); do
         case "$1" in
             --source-index) index="$2"; shift ;;
             --lane) lane="$2"; shift ;;
             --reconcile-complete) reconcile=yes ;;
+            --reconcile-before) reconcile="$2"; shift ;;
+            --include-child-edit-metadata) echo "$index/$lane" >> "$METADATA_CALLS" ;;
         esac
         shift
     done
@@ -118,11 +165,18 @@ python() {
                 "owner/one\nowner/two\nowner/three\n", encoding="utf-8")
             calls = root / "calls"
             calls.touch()
+            metadata_calls = root / "metadata-calls"
+            metadata_calls.touch()
             summary = root / "summary"
             env = dict(os.environ, SOURCE_FIRST="1", SOURCE_LAST="3",
                        MAX_V02_PAGES="2", MAX_V02_CYCLES="2",
-                       V02_PAUSE_SECONDS="0",
+                       V02_PAUSE_SECONDS="0", CHILD_EDIT_METADATA=str(metadata).lower(),
+                       METADATA_CALLS=str(metadata_calls),
                        RECONCILE_COMPLETE=str(reconcile).lower(),
+                       RECONCILE_BEFORE=cutoff,
+                       INVENTORY_GENERATION="a" * 40,
+                       INVENTORY_ALLOWED="[1,2,3]", INVENTORY_MODE=inventory_mode,
+                       ARCHIVE_COLLECTOR_REF="b" * 40,
                        GITHUB_STEP_SUMMARY=str(summary), CALLS=str(calls),
                        DIRTY=str(root / "dirty"), UNPUSHED=str(root / "unpushed"), CASE=case)
             # Use a file rather than a large Windows bash -c argument.
@@ -136,7 +190,20 @@ python() {
                                   cwd=work, env=env, text=True,
                                   capture_output=True, timeout=60)
             report = summary.read_text(encoding="utf-8") if summary.exists() else ""
+            self.metadata_calls = metadata_calls.read_text(encoding="utf-8").splitlines()
             return proc, calls.read_text(encoding="utf-8").splitlines(), report
+
+    def test_child_metadata_opt_in_does_not_change_other_lane_arguments(self):
+        proc, calls, _ = self.run_case("recover")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.metadata_calls, [])
+        proc, calls, _ = self.run_case("recover", metadata=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.metadata_calls, [
+            call.split()[0] for call in calls
+            if call.split()[0].split("/")[1] in {"pr-comment", "pr-review-body"}
+        ])
+        self.assertTrue(self.metadata_calls)
 
     def test_deferred_failure_retries_after_independent_work(self):
         proc, calls, report = self.run_case("recover", reconcile=True)
@@ -201,6 +268,79 @@ python() {
         self.assertNotEqual(proc.returncode, 0)
         self.assertEqual(calls, ["1/pr-body no"])
         self.assertIn("Global collector configuration failure", proc.stdout)
+
+    def test_cutoff_is_forwarded_only_until_confirmed_lane_progress(self):
+        cutoff = "2026-11-24T00:00:00Z"
+        proc, calls, report = self.run_case("recover", cutoff=cutoff)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("2/pr-comment " + cutoff, calls)
+        self.assertIn("2/pr-comment no", calls)
+        self.assertEqual(calls.count("1/pr-body " + cutoff), 2)
+        self.assertIn("Complete lanes: 15/15", report)
+
+    def test_cutoff_conflict_or_invalid_value_refuses_all_collectors(self):
+        for reconcile, cutoff in ((True, "2026-11-24T00:00:00Z"), (False, "not-a-timestamp")):
+            with self.subTest(reconcile=reconcile, cutoff=cutoff):
+                proc, calls, _ = self.run_case("recover", reconcile=reconcile, cutoff=cutoff)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertEqual(calls, [])
+                self.assertIn("Invalid or conflicting reconciliation cutoff", proc.stdout)
+
+    def test_unavailable_inventory_source_keeps_original_indices(self):
+        proc, calls, report = self.run_case("unavailable")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse(any(call.startswith("2/") for call in calls))
+        self.assertIn("3/commit-comment no", calls)
+        self.assertIn("Unavailable lanes: 5", report)
+        self.assertIn("Complete lanes: 10/15", report)
+
+    def test_degraded_inventory_continues_but_not_success(self):
+        proc, calls, report = self.run_case("recover", inventory_mode="DEGRADED")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("3/commit-comment no", calls)
+        self.assertIn("Complete lanes: 15/15", report)
+        self.assertIn("Inventory refresh mode: DEGRADED", report)
+
+    def test_untrusted_code_refuses_all_collectors(self):
+        proc, calls, _ = self.run_case("untrusted-code")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(calls, [])
+        self.assertIn("Reviewed collector checkout is not verified", proc.stdout)
+
+    def test_unverified_inventory_refuses_all_collectors(self):
+        proc, calls, _ = self.run_case("stale-inventory")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(calls, [])
+        self.assertIn("Shared inventory generation is not verified", proc.stdout)
+
+
+class SharedInventoryGenerationTests(unittest.TestCase):
+    def test_single_refresh_and_pinned_consumers(self):
+        content = WORKFLOW.read_text(encoding="utf-8")
+        refresh = content.split("\n  inventory-refresh:\n", 1)[1].split("\n  archive-fleet:\n", 1)[0]
+        fleet = content.split("\n  archive-fleet:\n", 1)[1].split("\n  archive-v02-manual:\n", 1)[0]
+        typed = content.split("\n  archive-v02-manual:\n", 1)[1]
+        self.assertEqual(content.count("history_archive.inventory_commit refresh"), 1)
+        self.assertEqual(content.count("history_archive.inventory_commit recover"), 1)
+        self.assertIn("ref: ${{ env.ARCHIVE_COLLECTOR_REF }}", refresh)
+        self.assertIn("python -P -B -m history_archive.inventory_commit recover", refresh)
+        self.assertIn("github.ref == 'refs/heads/main'", refresh)
+        self.assertIn("permission-issues: read", refresh)
+        self.assertIn("repositories: github-history-archive", refresh)
+        self.assertIn("permission-contents: write", refresh)
+        self.assertIn("Inventory-only refresh remains incomplete", refresh)
+        for job in (fleet, typed):
+            self.assertIn("!inputs.manual_inventory_only", job.splitlines()[0])
+            self.assertIn("needs: inventory-refresh", job)
+            self.assertIn("ref: ${{ needs.inventory-refresh.outputs.generation }}", job)
+            self.assertIn("history_archive.inventory_commit inspect", job)
+            self.assertIn("ref: ${{ env.ARCHIVE_COLLECTOR_REF }}", job)
+            self.assertIn("python -P -B -m history_archive.inventory_commit inspect", job)
+            self.assertIn("--allowed-indices-json", job)
+            self.assertIn("available_indices | index($i)", job)
+            self.assertIn("persist-credentials: false", job)
+        self.assertIn('--sources "$inventory"', fleet)
+        self.assertIn('inventory=../history-code/config/fleet-repositories.txt', typed)
 
 
 if __name__ == "__main__":
