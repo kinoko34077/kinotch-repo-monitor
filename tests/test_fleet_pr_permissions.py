@@ -85,5 +85,82 @@ class FleetPRPermissionContractTests(unittest.TestCase):
         self.assertIn("> /dev/null", self.text)
 
 
+class ChildEditWindowProbeTests(unittest.TestCase):
+    def run_probe(self, *, mismatch=False, exhausted=False, incomplete=False):
+        import contextlib
+        import io
+        import json
+        import textwrap
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        section = FLEET.read_text(encoding="utf-8").split(
+            "      - name: Compare complete child edit-ID windows with individual source reads\n", 1
+        )[1].split("      # One-time opt-in M5", 1)[0]
+        self.assertIn("if: ${{ inputs.permission_probe }}", section)
+        self.assertIn("GH_TOKEN: ${{ steps.source-pr-read.outputs.token }}", section)
+        script = textwrap.dedent(section.split("python - <<'PY'\n", 1)[1].rsplit("          PY", 1)[0])
+        calls = []
+        repo = "kinoko34077/github-history-archive"
+        terminal = {"hasNextPage": False, "endCursor": None}
+
+        def fake_run(args, **kwargs):
+            self.assertEqual(args, ["gh", "api", "graphql", "--input", "-"])
+            req = json.loads(kwargs["input"])
+            query, variables = req["query"], req["variables"]
+            self.assertEqual(query.count("{"), query.count("}"))
+            self.assertIn("rateLimit{cost remaining}", query)
+            calls.append(query)
+            if "repository(owner:" in query:
+                field = "comments" if "comments(first:100" in query else "reviews"
+                number = variables["number"]
+                self.assertIn("userContentEdits(first:100){totalCount nodes{id editedAt deletedAt}", query)
+                children = []
+                for positive in (False, True):
+                    edit = {"id": "EDIT-" + field, "editedAt": "2026-12-01T00:00:00Z", "deletedAt": None}
+                    children.append({"id": field + ("-positive" if positive else "-zero"),
+                                     "userContentEdits": {"totalCount": int(positive),
+                                         "nodes": [edit] if positive else [],
+                                         "pageInfo": {"hasNextPage": True, "endCursor": "next"}
+                                             if incomplete and positive else terminal}})
+                data = {"repository": {"nameWithOwner": repo, "pullRequest": {
+                    "id": "PR" + str(number), "number": number,
+                    field: {"nodes": children, "pageInfo": terminal}}}}
+            else:
+                identity = variables["id"]
+                field = identity.split("-")[0]
+                positive = identity.endswith("-positive")
+                self.assertIn("userContentEdits(first:100,after:$cursor)", query)
+                self.assertIn("... on " + ("IssueComment" if field == "comments" else "PullRequestReview"), query)
+                data = {"node": {"id": identity, "pullRequest": {
+                    "id": "PR34", "number": 34, "repository": {"nameWithOwner": repo}},
+                    "userContentEdits": {"nodes": [{"id": "WRONG" if mismatch else "EDIT-" + field,
+                        "diff": "NEVER_LOG_PRIVATE_DIFF"}] if positive else [], "pageInfo": terminal}}}
+            data["rateLimit"] = {"cost": 1, "remaining": 19 if exhausted else 99}
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"data": data}))
+
+        out = io.StringIO()
+        with (patch("subprocess.run", side_effect=fake_run),
+              patch("time.sleep"), contextlib.redirect_stdout(out)):
+            if mismatch or exhausted or incomplete:
+                with self.assertRaisesRegex(SystemExit, "no private data logged"):
+                    exec(compile(script, "<probe>", "exec"), {})
+            else:
+                exec(compile(script, "<probe>", "exec"), {})
+        self.assertNotIn("NEVER_LOG_PRIVATE_DIFF", out.getvalue())
+        return calls, out.getvalue()
+
+    def test_both_positive_and_zero_lanes_are_verified_without_private_logs(self):
+        calls, out = self.run_probe()
+        self.assertEqual(len(calls), 6)
+        self.assertIn("4/4 sample classes matched", out)
+
+    def test_mismatch_and_budget_fail_closed(self):
+        for mode in ("mismatch", "exhausted", "incomplete"):
+            with self.subTest(mode=mode):
+                _, out = self.run_probe(**{mode: True})
+                self.assertNotIn("4/4 sample classes matched", out)
+
+
 if __name__ == "__main__":
     unittest.main()
