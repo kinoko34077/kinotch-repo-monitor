@@ -75,7 +75,7 @@ class ManualSevenKindWorkflowTests(unittest.TestCase):
 
 class ManualSchedulerBehaviorTests(unittest.TestCase):
     """Execute the real workflow shell against a deterministic fake collector."""
-    def run_case(self, case, *, reconcile=False, cutoff="", inventory_mode="REFRESHED"):
+    def run_case(self, case, *, reconcile=False, cutoff="", inventory_mode="REFRESHED", metadata=False):
         import os
         import shutil
         import subprocess
@@ -129,6 +129,7 @@ python() {
             --lane) lane="$2"; shift ;;
             --reconcile-complete) reconcile=yes ;;
             --reconcile-before) reconcile="$2"; shift ;;
+            --include-child-edit-metadata) echo "$index/$lane" >> "$METADATA_CALLS" ;;
         esac
         shift
     done
@@ -164,10 +165,13 @@ python() {
                 "owner/one\nowner/two\nowner/three\n", encoding="utf-8")
             calls = root / "calls"
             calls.touch()
+            metadata_calls = root / "metadata-calls"
+            metadata_calls.touch()
             summary = root / "summary"
             env = dict(os.environ, SOURCE_FIRST="1", SOURCE_LAST="3",
                        MAX_V02_PAGES="2", MAX_V02_CYCLES="2",
-                       V02_PAUSE_SECONDS="0",
+                       V02_PAUSE_SECONDS="0", CHILD_EDIT_METADATA=str(metadata).lower(),
+                       METADATA_CALLS=str(metadata_calls),
                        RECONCILE_COMPLETE=str(reconcile).lower(),
                        RECONCILE_BEFORE=cutoff,
                        INVENTORY_GENERATION="a" * 40,
@@ -186,7 +190,20 @@ python() {
                                   cwd=work, env=env, text=True,
                                   capture_output=True, timeout=60)
             report = summary.read_text(encoding="utf-8") if summary.exists() else ""
+            self.metadata_calls = metadata_calls.read_text(encoding="utf-8").splitlines()
             return proc, calls.read_text(encoding="utf-8").splitlines(), report
+
+    def test_child_metadata_opt_in_does_not_change_other_lane_arguments(self):
+        proc, calls, _ = self.run_case("recover")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.metadata_calls, [])
+        proc, calls, _ = self.run_case("recover", metadata=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.metadata_calls, [
+            call.split()[0] for call in calls
+            if call.split()[0].split("/")[1] in {"pr-comment", "pr-review-body"}
+        ])
+        self.assertTrue(self.metadata_calls)
 
     def test_deferred_failure_retries_after_independent_work(self):
         proc, calls, report = self.run_case("recover", reconcile=True)
