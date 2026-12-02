@@ -108,7 +108,7 @@ permissions:
 # Code authority is independent of the changing evidence/inventory commit.
 # Advance this one reviewed ref when accepting collector-code changes.
 env:
-  ARCHIVE_COLLECTOR_REF: '8e5e56c182d426e10a682a84876f37d70ff05c74'
+  ARCHIVE_COLLECTOR_REF: '575e39be52e8c7246602ca1f6701fb68f5b8df31'
 
 jobs:
   source-pr-read-preflight:
