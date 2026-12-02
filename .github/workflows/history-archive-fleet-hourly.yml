@@ -108,7 +108,7 @@ permissions:
 # Code authority is independent of the changing evidence/inventory commit.
 # Advance this one reviewed ref when accepting collector-code changes.
 env:
-  ARCHIVE_COLLECTOR_REF: '575e39be52e8c7246602ca1f6701fb68f5b8df31'
+  ARCHIVE_COLLECTOR_REF: '3ca21644d35697ef0da0af2abfbb14df501e48b1'
 
 jobs:
   source-pr-read-preflight:
@@ -877,7 +877,7 @@ jobs:
           }
 
           run_lane() {
-            local index="$1" lane="$2" phase="$3" key source_num branch summary state code rc before
+            local index="$1" lane="$2" phase="$3" key source_num branch summary state code rc before failure_stage failure_kind failure_reason
             key="$index/$lane"
             if (( $(date +%s) >= deadline )); then
               deadline_reached=1
@@ -931,9 +931,24 @@ jobs:
                 BAD_SOURCE_INDEX|BAD_LANE|BAD_PAGE_LIMIT|NO_SOURCE_TOKEN|FAILED_FRONTIER|SOURCE_OR_CHECKPOINT_FAILURE) ;;
                 *) code=UNCLASSIFIED_FAILURE ;;
               esac
+              failure_stage=$(printf '%s' "$summary" | jq -er '.failure_stage | strings' 2>/dev/null || true)
+              case "$failure_stage" in
+                LOCAL_PREFLIGHT|GENERATION_ROLLOVER|CHECKPOINT_VERIFY|SOURCE_PAGE|SOURCE_HISTORY|ARCHIVE_PREFLIGHT|ARCHIVE_WRITE|RECEIPT_WRITE|RECEIPT_PUBLISH|PAGE_ACK|FRONTIER_PUBLISH|FRONTIER_VERIFY) ;;
+                *) failure_stage=UNKNOWN ;;
+              esac
+              failure_kind=$(printf '%s' "$summary" | jq -er '.failure_kind | strings' 2>/dev/null || true)
+              case "$failure_kind" in
+                REMOTE_PROOF|EDIT_CUTPOINT|SOURCE_RATE_LIMIT|SOURCE_HTTP|SOURCE_NETWORK|GIT_COMMAND|TIMEOUT|CONNECTION|VALIDATION|IO|RUNTIME|OTHER) ;;
+                *) failure_kind=UNKNOWN ;;
+              esac
+              failure_reason=$(printf '%s' "$summary" | jq -er '.failure_reason | strings' 2>/dev/null || true)
+              case "$failure_reason" in
+                DIRTY_CHECKOUT|NO_GIT|WRONG_BRANCH|STALE_CURSOR|NO_POSITIVE_YET|PR_HISTORY_GRAPHQL_ERROR|PR_BUDGET_NONMONOTONIC|PR_BUDGET_EXCEEDED|PR_BUDGET_INVALID|PR_BUDGET_NOT_ATTESTED|PR_QUERY_SHAPE|PR_QUERY_NOT_BOUND|GRAPHQL_RESPONSE_ERROR|PR_REPOSITORY_MISMATCH|PR_NUMBER_MISMATCH|OTHER) ;;
+                *) failure_reason=UNKNOWN ;;
+              esac
               states[$key]=FAILED
               errors[$key]="$code"
-              echo "::warning::v0.2 index=$index lane=$lane phase=$phase FAILED or UNAVAILABLE; no completion inferred; code=$code"
+              echo "::warning::v0.2 index=$index lane=$lane phase=$phase FAILED or UNAVAILABLE; no completion inferred; code=$code stage=$failure_stage kind=$failure_kind reason=$failure_reason"
               verify_lane_exit "$before" "$branch" 'Failed source left unpushed evidence; abort before switching'
               case "$code" in
                 BAD_SOURCE_INDEX|BAD_LANE|BAD_PAGE_LIMIT|NO_SOURCE_TOKEN)
