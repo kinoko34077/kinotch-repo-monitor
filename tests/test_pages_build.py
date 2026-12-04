@@ -132,6 +132,9 @@ class PagesBuildTests(unittest.TestCase):
             html = (output / "index.html").read_text(encoding="utf-8")
             js = (output / "pages.js").read_text(encoding="utf-8")
             self.assertIn("Repo Monitor", html)
+            self.assertIn('href="./icon.svg"', html)
+            for name in ("icon.svg", "smc-icon.svg"):
+                self.assertEqual((output / name).read_bytes(), (build_pages.PAGES_ASSET_ROOT / name).read_bytes())
             self.assertIn('fetch("./state.json"', js)
             self.assertNotIn("innerHTML", js)
             self.assertNotIn('method: "POST"', js)
