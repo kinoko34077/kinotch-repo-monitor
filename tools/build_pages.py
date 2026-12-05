@@ -16,7 +16,8 @@ from repo_monitor.devflow_state import DevflowSnapshot, DevflowStateProvider
 
 SCHEMA_VERSION = "repo-monitor-pages.v1"
 PAGES_ASSET_ROOT = SRC_ROOT / "repo_monitor" / "pages"
-STATIC_FILES = ("index.html", "pages.css", "pages.js", "icon.svg", "smc-icon.svg")
+STATIC_FILES = ("index.html", "pages.css", "pages.js", "icon.svg", "smc-icon.svg",
+                "apple-touch-icon.png", "icon-192.png", "icon-512.png", "manifest.webmanifest")
 
 
 def _format_epoch(value: float | None) -> str | None:
