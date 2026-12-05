@@ -144,7 +144,13 @@ python() {
             return 1
         fi
         if [[ "$CASE" == persistent || "$CASE" == dirty || "$n" == 0 ]]; then
-            echo '{"state":"FAILED","error_code":"SOURCE_OR_CHECKPOINT_FAILURE","raw":"NEVER_LOG_THIS"}' >&2
+            if [[ "$CASE" == diagnostic ]]; then
+                echo '{"state":"FAILED","error_code":"SOURCE_OR_CHECKPOINT_FAILURE","failure_stage":"SOURCE_HISTORY","failure_kind":"VALIDATION","failure_reason":"GRAPHQL_RESPONSE_ERROR","raw":"NEVER_LOG_THIS"}' >&2
+            elif [[ "$CASE" == unsafe-diagnostic ]]; then
+                echo '{"state":"FAILED","error_code":"SOURCE_OR_CHECKPOINT_FAILURE","failure_stage":"SOURCE_PAGE\nNEVER_LOG_THIS","failure_kind":{"private":"NEVER_LOG_THIS"},"failure_reason":"NEVER_LOG_THIS"}' >&2
+            else
+                echo '{"state":"FAILED","error_code":"SOURCE_OR_CHECKPOINT_FAILURE","raw":"NEVER_LOG_THIS"}' >&2
+            fi
             return 1
         fi
     fi
@@ -228,6 +234,19 @@ python() {
         self.assertIn("Complete lanes: 14/15", report)
         self.assertIn("SOURCE_OR_CHECKPOINT_FAILURE", proc.stdout + report)
         self.assertNotIn("NEVER_LOG_THIS", proc.stdout + proc.stderr + report)
+
+    def test_failure_diagnostics_are_independently_allowlisted(self):
+        for case, expected in (
+            ("diagnostic", "stage=SOURCE_HISTORY kind=VALIDATION reason=GRAPHQL_RESPONSE_ERROR"),
+            ("unsafe-diagnostic", "stage=UNKNOWN kind=UNKNOWN reason=UNKNOWN"),
+            ("recover", "stage=UNKNOWN kind=UNKNOWN reason=UNKNOWN"),
+        ):
+            with self.subTest(case=case):
+                proc, calls, report = self.run_case(case)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn(expected, proc.stdout)
+                self.assertNotIn("NEVER_LOG_THIS", proc.stdout + proc.stderr + report)
+                self.assertEqual(calls[-1], "1/pr-body no")
 
     def test_dirty_failure_stops_before_another_lane(self):
         proc, calls, _ = self.run_case("dirty")
