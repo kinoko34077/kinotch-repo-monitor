@@ -184,15 +184,15 @@ def inspect_repository(path: str | Path) -> RepoSnapshot:
         changed = list(data["paths"])
         snap.changed_count = len(changed)
         snap.dirty = bool(changed)
-        mtimes: list[float] = []
+        latest: float | None = None
         for rel in changed:
-            candidate = repo / str(rel)
             try:
-                if candidate.exists():
-                    mtimes.append(candidate.stat().st_mtime)
-            except OSError:
-                pass
-        snap.latest_activity_ts = max(mtimes) if mtimes else None
+                mtime = (repo / str(rel)).stat().st_mtime
+            except (OSError, ValueError):
+                continue
+            if latest is None or mtime > latest:
+                latest = mtime
+        snap.latest_activity_ts = latest
         snap.remote_web_url = _cached_remote_web_url(str(repo.resolve(strict=False)))
     except Exception as exc:
         snap.error = str(exc)
