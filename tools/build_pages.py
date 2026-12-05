@@ -17,7 +17,8 @@ from repo_monitor.devflow_state import DevflowSnapshot, DevflowStateProvider
 SCHEMA_VERSION = "repo-monitor-pages.v1"
 PAGES_ASSET_ROOT = SRC_ROOT / "repo_monitor" / "pages"
 STATIC_FILES = ("index.html", "pages.css", "pages.js", "icon.svg", "smc-icon.svg",
-                "apple-touch-icon.png", "icon-192.png", "icon-512.png", "manifest.webmanifest")
+                "apple-touch-icon.png", "icon-192.png", "icon-512.png", "manifest.webmanifest",
+                "smc/apple-touch-icon.png", "smc/icon-192.png", "smc/icon-512.png", "smc/manifest.webmanifest")
 
 
 def _format_epoch(value: float | None) -> str | None:
@@ -76,7 +77,9 @@ def write_site(output_dir: Path, payload: dict[str, object]) -> None:
         source = PAGES_ASSET_ROOT / name
         if not source.is_file():
             raise FileNotFoundError(f"missing Pages asset: {source}")
-        shutil.copy2(source, output_dir / name)
+        target = output_dir / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
     (output_dir / ".nojekyll").write_text("", encoding="utf-8")
     (output_dir / "state.json").write_text(
         json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n",

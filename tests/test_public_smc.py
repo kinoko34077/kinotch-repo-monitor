@@ -108,6 +108,40 @@ class PublicSmcTests(unittest.TestCase):
         self.assertEqual(1, out["coverage_state_counts"] if "coverage_state_counts" in out else
                          sum(r["status"] == "SOURCE_DRIFT" for r in out["rows"]))
 
+    def test_public_icon_csp_limits_exact_static_paths_and_preserves_other_directives(self):
+        from html.parser import HTMLParser
+
+        class HeadParser(HTMLParser):
+            policy = None
+            def handle_starttag(self, tag, attrs):
+                values = dict(attrs)
+                if tag == "meta" and values.get("http-equiv") == "Content-Security-Policy":
+                    self.policy = values["content"]
+
+        local = ('<html><head><meta http-equiv="Content-Security-Policy" content="'
+                 "default-src &#x27;none&#x27;; " + smc._OLD_CSP
+                 + " &#x27;none&#x27;; script-src &#x27;sha256-test&#x27;"
+                 + '"></head><body>unchanged</body></html>')
+        rendered = smc.with_public_app_icons(local)
+        parser = HeadParser()
+        parser.feed(rendered)
+        directives = dict((part.strip().split()[0], part.strip().split()[1:])
+                          for part in parser.policy.split(";"))
+        base = smc._PUBLIC_ASSET_ROOT
+        self.assertEqual(directives["img-src"], [base + p for p in
+            ("smc-icon.svg", "smc/apple-touch-icon.png", "smc/icon-192.png", "smc/icon-512.png")])
+        self.assertEqual(directives["manifest-src"], [base + "smc/manifest.webmanifest"])
+        for key in ("default-src", "connect-src", "frame-src"):
+            self.assertEqual(directives[key], ["'none'"])
+        self.assertEqual(directives["script-src"], ["'sha256-test'"])
+        self.assertEqual(rendered.count('property="og:image"'), 1)
+        self.assertIn(base + "smc/icon-512.png", rendered)
+        self.assertIn('<body>unchanged</body>', rendered)
+        with self.assertRaises(ValueError):
+            smc.with_public_app_icons(rendered)
+        with self.assertRaises(ValueError):
+            smc.with_public_app_icons(local.replace("img-src", "other-src"))
+
     def test_html_relabels_local_only_renderer_and_preserves_warnings(self):
         projection = smc.public_projection(sample())
         local = ('<h1>SMC 多角的監査カバレッジ</h1>'
