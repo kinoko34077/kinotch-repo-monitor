@@ -15,6 +15,21 @@
         "scope": "./",
         "display": "standalone"
       }
+    },
+    {
+      "entry": "smc/index.html",
+      "svg": "smc-icon.svg",
+      "touch": "smc/apple-touch-icon.png",
+      "png192": "smc/icon-192.png",
+      "png512": "smc/icon-512.png",
+      "manifest": "smc/manifest.webmanifest",
+      "createManifest": {
+        "name": "SMC監査カバレッジ",
+        "short_name": "SMC監査",
+        "start_url": "./index.html",
+        "scope": "./",
+        "display": "standalone"
+      }
     }
   ]
 }

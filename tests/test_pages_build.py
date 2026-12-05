@@ -135,7 +135,8 @@ class PagesBuildTests(unittest.TestCase):
             self.assertIn('href="./icon.svg"', html)
             self.assertIn('href="./apple-touch-icon.png"', html)
             self.assertIn('href="./manifest.webmanifest"', html)
-            for name in ("icon.svg", "smc-icon.svg", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "manifest.webmanifest"):
+            for name in ("icon.svg", "smc-icon.svg", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "manifest.webmanifest",
+                         "smc/apple-touch-icon.png", "smc/icon-192.png", "smc/icon-512.png", "smc/manifest.webmanifest"):
                 self.assertEqual((output / name).read_bytes(), (build_pages.PAGES_ASSET_ROOT / name).read_bytes())
             self.assertIn('fetch("./state.json"', js)
             self.assertNotIn("innerHTML", js)

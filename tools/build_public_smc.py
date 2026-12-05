@@ -132,6 +132,34 @@ def render_public_html(projection: dict, renderer) -> str:
     return html
 
 
+# APP-ICON-1: Site Kit固定版で生成した静的head。公開専用であり、ローカルrendererは不変。
+_PUBLIC_ICON_BLOCK = """<!-- kinotch-app-icons:start -->
+<link rel="icon" type="image/svg+xml" href="../smc-icon.svg">
+<link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+<link rel="manifest" href="./manifest.webmanifest">
+<meta property="og:image" content="https://kinoko34077.github.io/kinotch-repo-monitor/smc/icon-512.png">
+<!-- kinotch-app-icons:end -->"""
+_PUBLIC_ASSET_ROOT = "https://kinoko34077.github.io/kinotch-repo-monitor/"
+_OLD_CSP = "connect-src &#x27;none&#x27;; img-src &#x27;none&#x27;; frame-src"
+_ICON_CSP = (
+    "connect-src &#x27;none&#x27;; img-src "
+    + " ".join(_PUBLIC_ASSET_ROOT + path for path in (
+        "smc-icon.svg", "smc/apple-touch-icon.png", "smc/icon-192.png", "smc/icon-512.png"
+    ))
+    + "; manifest-src " + _PUBLIC_ASSET_ROOT + "smc/manifest.webmanifest; frame-src"
+)
+
+
+def with_public_app_icons(document: str) -> str:
+    """公開HTMLの既存CSPの該当箇所だけを拡張。形状が変わったら公開を拒否する。"""
+    head, separator, body = document.partition("</head>")
+    if not separator or body.count("</head>") or head.count(_OLD_CSP) != 1:
+        raise ValueError("upstream CSP shape drift")
+    if "kinotch-app-icons" in head or "manifest-src" in head:
+        raise ValueError("conflicting public icon metadata")
+    return head.replace(_OLD_CSP, _ICON_CSP) + _PUBLIC_ICON_BLOCK + separator + body
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--report", type=Path, required=True)
@@ -145,7 +173,7 @@ def main() -> int:
     upstream_path = opts.upstream.resolve(strict=True)
     sys.path.insert(0, str(upstream_path))
     upstream = importlib.import_module("tools.maintenance_coverage_html")
-    result = render_public_html(projection, upstream.render_coverage_html)
+    result = with_public_app_icons(render_public_html(projection, upstream.render_coverage_html))
     opts.output.parent.mkdir(parents=True, exist_ok=True)
     opts.output.write_text(result, encoding="utf-8")
     print("SMC public snapshot accepted: 3 PILOTs, "
